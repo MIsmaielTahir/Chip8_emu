@@ -12,7 +12,7 @@ class CPU:
     
     #Memory:
         CPU.MEMORY = [0]* 4096
-        CPU.VIDEOMEMORY = [0]* (64*32) #0 means black, 1 means white
+        CPU.VIDEOMEMORY = [0]* (64*32) #0 means black, 1 means white. Our video memory structure is having each row of pixels in an array following each other, i.e., [(0,0),(1,0),(2,0),...,(63,0),(0,1),(0,2),...,(31,62),(31,63)]
         CPU.STACK = [0]*16 #Used to store the address that the interpreter should return when finished with a subroutine. Up to 16 nested subroutines.
         CPU.START_ADDRESS = 0x200
         CPU.FONTSET_START_ADDRESS = 0x50
@@ -62,7 +62,8 @@ class CPU:
         CPU.clearflag = 0
 
     #keypress - current pressed key
-        CPU.keys_pressed = [0]*16
+        CPU.keys_pressed = [0]*16#variable for each key
+        CPU.waiting_key = None #is key continually being held?
 
         
 
@@ -81,11 +82,18 @@ class CPU:
 
     #write into video memory
     def VMwrite(CPU, x, y, newval):
-        if (x<64 and y<32 and x >= 0 and y >= 0):
-            pos=(x+(y*64))#cooridinates to VM array position
-            if (CPU.VIDEOMEMORY[pos]==1 and int(newval)==1): #sprite collision
-                CPU.V[0xF]= 1 
-            CPU.VIDEOMEMORY[pos]^= int(newval)
+        pos=(x+(y*64))#cooridinates to VM array position
+        if (CPU.VIDEOMEMORY[pos]==1 and int(newval)==1): #sprite collision
+            CPU.V[0xF]= 1
+        CPU.VIDEOMEMORY[pos]^= int(newval)
+#        else:
+#            x= x%64
+#            y= y%32
+#            pos = (63*y)+y+x
+#            print(pos)
+#            if (CPU.VIDEOMEMORY[pos]==1 and int(newval)==1): #sprite collision
+#                CPU.V[0xF]= 1
+#            CPU.VIDEOMEMORY[pos]^= int(newval)
 
         
 
@@ -194,44 +202,47 @@ class CPU:
                 
             #(8xy4) Set V[x] = V[x] + V[y], if new V[x]>255, V[0xF]=1.
             elif((opcode & 0x000F)==4):
+                flag = 0
                 z = (CPU.V[x] + CPU.V[y])
-                CPU.V[x]= (z & 0xFF) #only keep smallest 8 bits
                 if (z>0xFF):
-                    CPU.V[0x0F]=1
-                else:
-                    CPU.V[0x0F]=0
+                    flag=1
+                CPU.V[x]= (z & 0xFF)#only keep smallest 8 bits
+                CPU.V[0xF]= flag
                     
             #(8xy5) Set V[x] = V[x] - V[y], if old V[x]>V[y], V[0xF]=1.
             elif((opcode & 0x000F)==5):
                 flag = 0
-                if (CPU.V[x]>CPU.V[y]):
-                    flag =1
+                if (CPU.V[x]>=CPU.V[y]):
+                    flag=1
                 CPU.V[x]=((CPU.V[x]-CPU.V[y])& 0xFF)#ensuring compatibility
-                CPU.V[0xF]=flag
+                CPU.V[0xF]= flag
+                
                 
             #(8xy6) If the least significant bit of V[x] is 1, then V[0xF]=1. Then V[x] is divided by 2
             elif((opcode & 0x000F)==6):
-                if((CPU.V[x]&0b1)==1):
-                    CPU.V[0xF]=1
-                else:
-                    CPU.V[0xF]=0
+                flag = 0
+                if((CPU.V[x]&0x01)==1):
+                    flag=1
                 CPU.V[x]=(CPU.V[x] >> 1)
+                CPU.V[0xF]= flag
 
             #(8xy7) Set V[x] = V[y] - V[x], if old V[x]>V[y], V[0xF]=1.
             elif((opcode & 0x000F)==7):
-                flag = 0
-                if (CPU.V[x]<CPU.V[y]):
-                    flag =1
-                CPU.V[x]=((CPU.V[x]-CPU.V[y])& 0xFF)#ensuring compatibility
-                CPU.V[0xF]=flag
+                flag=0
+                if (CPU.V[x]<=CPU.V[y]):
+                    flag=1
+                CPU.V[x]=((CPU.V[y]-CPU.V[x])& 0xFF)#ensuring compatibility
+                CPU.V[0xF]= flag
+                
 
             #(8xyE) If the most significant bit of V[x] is 1, then V[0xF]=1. Then V[x] is mutliplied by 2                
             elif((opcode & 0x000F)==0xE):
-                flag = 0
+                flag=0
                 if((CPU.V[x]&0x80)!=0):
                     flag=1
                 CPU.V[x]=((CPU.V[x] << 1)& 0xFF)
-                CPU.V[0xF]=flag
+                CPU.V[0xF]= flag
+                
 
         #(0x9xy0) skip next instruction if V[x] != V[y]        
         elif (lookup == 0x9000):
@@ -255,12 +266,21 @@ class CPU:
         #(Dxyn) display n-byte sprite starting at memory location I at (V[x], V[y]), set V[F] for collision
         elif(lookup == 0xD000):
             n = (opcode & 0x000F)
+            start_x = CPU.V[x] % 64
+            start_y = CPU.V[y] % 32 
             CPU.V[0xF] = 0
             for i in range(n):
+                py = start_y+i
+                if py>31:
+                    break
                 sprite_byte = CPU.MEMORY[CPU.I + i]
                 for j in range(8):
+                    px= start_x+j
+                    if px >=64:
+                        break
                     bit = (sprite_byte >> (7 - j)) & 0x01
-                    CPU.VMwrite((CPU.V[x] + j), (CPU.V[y] + i), bit)
+                    if bit ==1 :
+                        CPU.VMwrite(px, py, 1)
             CPU.drawflag = 1
             
         #(0xEx9E) skip next instruction if key with the value of V[x] is pressed
@@ -279,14 +299,18 @@ class CPU:
 
         #(0xFx0A) wait for key press and store the value of the key in V[x]
         elif((opcode & 0xF0FF) == 0xF00A):
-            found = False
-            for i in range(16):
-                if CPU.keys_pressed[i] == 1:
-                    CPU.V[x] = i
-                    found = True
-                    break
-            if not found:
-                CPU.PC -= 2
+            if CPU.waiting_key is None: #no key pressed yet, so we scan
+                for i in range(16):
+                    if CPU.keys_pressed[i] == 1:
+                        CPU.waiting_key = i #key is pressed, so we save it
+                        break
+                CPU.PC -= 2#Keep waiting and repeating this opcode until a key is pressed and released
+            else: #otherwise a key was pressed in a previous cycle, we check if the key has been released by checking our keys_pressed array
+                if CPU.keys_pressed[CPU.waiting_key] == 0: 
+                    CPU.V[x] = CPU.waiting_key
+                    CPU.waiting_key = None #key is released, now advance PC (+2 at end)
+                else:
+                    CPU.PC -= 2  #Still held down, keep waiting
 
         #(0xFx15) set CPU delay timer value
         elif((opcode & 0xF0FF)== 0xF015):
@@ -325,7 +349,3 @@ class CPU:
 
 
         CPU.PC+=2
-
-
-
-
