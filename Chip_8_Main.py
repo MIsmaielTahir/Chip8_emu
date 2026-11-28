@@ -2,6 +2,7 @@ import pygame
 import sys
 import random
 import time
+import threading
 from pygame.event import Event
 import os
 from threading import Thread
@@ -60,21 +61,25 @@ def main(file):
     screen = pygame.display.set_mode((64*10,32*10))#scale factor of 10 for visibility
     pygame.Surface.fill(screen, (0, 0, 0)) #initially all black screen
     pygame.display.update()
-    cycles=0
 
 
     
     c8= Chip_8_CPU.CPU()
     c8.open_rom(file)
-    thread = Thread(target=c8.dec_timer, daemon = True)
-    thread.start()
-
+    
     #main loop
     CLOCK_SPEED = 500
+    clock = pygame.time.Clock()
     last_time = time.time()
 
 
     while (True):
+
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                quit(c8)
+            elif (event.type == pygame.KEYDOWN or event.type == pygame.KEYUP):
+                key_press(c8, event)
 
         now = time.time()
         elapsed = now - last_time
@@ -84,27 +89,28 @@ def main(file):
         for _ in range(cycles_this_frame):
             c8.cpucycle()
 
-        
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT:
-                quit(c8)
-            elif (event.type == pygame.KEYDOWN or event.type == pygame.KEYUP):
-                key_press(c8, event)
+
+        if c8.DELAY > 0:
+            c8.DELAY -= 1
+        if c8.SOUND > 0:
+            c8.SOUND -= 1
+
+
 
         if c8.drawflag ==1:
+
             frame_draw(c8, screen)
             pygame.display.update()
+
+            
 
         if c8.clearflag ==1:
             pygame.Surface.fill(screen, (0, 0, 0))
             c8.clearflag=0
             pygame.display.update()
             
-        sleep(1/60)
+        clock.tick(60)
             
-
-        #+1 for each cycle
-        cycles +=1
 
     exit(c8)
         
